@@ -4,7 +4,7 @@ import tls from 'tls';
 import { MES_API_BASE, MES_CERT_SHA256, MES_INPUT_UPDATE_PATH, MES_ROUTING_INPUT_PATH } from './config.js';
 
 // ==========================================
-// 🏭 เรียก MES API (http://10.204.212.22:5207)
+// 🏭 เรียก MES API (https://thwgrd6agv — pin cert ด้านล่าง)
 //  - lineinfo : [{ LINE_NAME, SECTION_NAME, GROUP_NAME, STATION_NAME }]
 //  - molist   : [{ MO_NUMBER, MODEL_NAME, LINE_NAME }] (พารามิเตอร์ line ของ MES ไม่กรอง ต้องกรองเอง)
 //  - routing-update : POST /api/mes/tdc/typed/routing-update

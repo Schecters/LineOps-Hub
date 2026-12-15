@@ -23,8 +23,8 @@ if (!JWT_SECRET || JWT_SECRET.length < 32 || JWT_SECRET === 'super_secret_jwt_ke
 }
 
 // 🏭 MES API (หน้า MES Update) — ไม่ใช่ความลับ จึงมีค่า default ได้ เปลี่ยนได้ใน .env
-export const MES_API_BASE = (process.env.MES_API_BASE || 'http://10.204.212.22:5207').replace(/\/+$/, '');
-// ใช้เฉพาะเมื่อ MES_API_BASE เป็น https:// (http:// ไม่ pin) — MES https เดิม (thwgrd6agv) ใช้ cert self-signed (CN 10.204.212.28, หมดอายุ 26 มี.ค. 2027)
+export const MES_API_BASE = (process.env.MES_API_BASE || 'https://thwgrd6agv').replace(/\/+$/, '');
+// ใช้เฉพาะเมื่อ MES_API_BASE เป็น https:// (http:// ไม่ pin) — MES (thwgrd6agv) ใช้ cert self-signed (CN 10.204.212.28, หมดอายุ 26 มี.ค. 2027)
 // MES เปลี่ยน cert = ตั้ง MES_CERT_SHA256 ใน .env (หลายค่าคั่น "," ได้ ช่วงเปลี่ยน cert) / ตั้งเป็น "-" = ไม่ pin ใช้การตรวจ cert ปกติของระบบ
 export const MES_CERT_SHA256 = String(
   process.env.MES_CERT_SHA256 ?? '56:D3:BD:EB:8E:59:BA:65:90:FF:DA:BC:3E:A2:D8:DF:11:9E:7B:74:40:53:5B:70:0B:C1:24:F2:C6:64:EC:88'
