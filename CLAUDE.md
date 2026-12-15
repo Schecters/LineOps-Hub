@@ -141,8 +141,8 @@ git push
     station ที่ตั้งเกณฑ์แต่ไม่มีข้อสอบบังคับเลย = ต้องเคยทำข้อสอบอย่างน้อย 1 ไฟล์ (กัน login ด้วยรหัสอะไรก็ได้)
     ได้ token แยก (`kind: mes_operator`) หมดอายุ 07:40 / 19:40 (login ก่อนเปลี่ยนกะไม่ถึง 15 นาที = ใช้ได้ถึงรอบถัดไป)
     token dashboard ที่ค้างบนเครื่องหน้าไลน์หลุด / ถูกเตะ = ล้างเฉย ๆ ไม่พาออกจากหน้า /MES (`AppRoutes.jsx` performLogout)
-  - เรียก MES ที่ `MES_API_BASE` (default `https://thwgrd6agv`, เดิม `http://10.204.212.22:5207`) ผ่าน `src/api/lib/mesClient.js`
-    ถ้าตั้งเป็น https (`https://thwgrd6agv`: cert self-signed CN 10.204.212.28 หมดอายุ 26 มี.ค. 2027) → **pin** SHA-256 (`MES_CERT_SHA256` ใน `config.js`, เปลี่ยนได้ใน `.env`, หลายค่าคั่น `,`)
+  - เรียก MES ที่ `MES_API_BASE` (default `http://10.204.212.22:5207`) ผ่าน `src/api/lib/mesClient.js`
+    ถ้าตั้งเป็น https (เช่น `https://thwgrd6agv` เดิม, cert self-signed CN 10.204.212.28 หมดอายุ 26 มี.ค. 2027) → **pin** SHA-256 (`MES_CERT_SHA256` ใน `config.js`, เปลี่ยนได้ใน `.env`, หลายค่าคั่น `,`)
     cert ไม่ตรง = ตอบ 502 "certificate ของ MES ... ไม่ตรง" พร้อม SHA-256 ที่ได้ — MES เปลี่ยน cert ต้องอัปเดตค่านี้ / ห้ามปิดการตรวจ TLS
     ดู Line / Station / WO (lineinfo, molist) ใช้รหัสกลาง `MES_QUERY_EMP_NO` (default 86727533) / routing-update ใช้รหัส operator ที่ login
     ส่งแต่ละ station: POST /api/mes/tdc/routing-check (ต้อง OK) แล้วค่อย POST /api/mes/tdc/typed/routing-update (testData "")
