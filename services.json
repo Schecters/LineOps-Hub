@@ -1,6 +1,7 @@
 {
   "_comment": "ตารางกลางของ backend แต่ละส่วน — launcher, vite.config.js และ API อ่านไฟล์นี้ / เรียงลำดับ = ลำดับการจับ path (เฉพาะเจาะจงก่อน, data เป็นตัวรับที่เหลือทั้งหมด)",
   "web": { "id": "web", "name": "หน้าเว็บ (Vite)", "port": 5173 },
+  "mesWeb": { "id": "mesweb", "name": "หน้า MES /MES (5174)", "port": 5174 },
   "services": [
     {
       "id": "realtime",

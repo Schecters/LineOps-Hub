@@ -54,7 +54,7 @@ function loadConfig() {
     const ib = order.indexOf(b.id);
     return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
   });
-  return { services, web: cfg.web };
+  return { services, web: cfg.web, mesWeb: cfg.mesWeb };
 }
 
 // ---------- ส่งข้อมูลไปหน้าต่าง ----------
@@ -189,7 +189,48 @@ function swapDist() {
 }
 
 // rebuild = true: build ใหม่ / false: เปิด preview จาก dist เดิม (ใช้ตอนเปิดใหม่อัตโนมัติ)
-async function launchWeb(u, { rebuild = true } = {}) {
+//  เสร็จแล้ว (ไม่ว่า build ผ่านหรือไม่) เปิดหน้า MES 5174 ที่รออยู่ / ถูกหยุดตอนสลับ dist
+async function launchWeb(u, opts) {
+  try {
+    return await launchWebInner(u, opts);
+  } finally {
+    if (!u.building) resumeMesWeb();
+  }
+}
+
+// ---------- หน้า /MES port 5174 (vite preview อีกตัว จาก dist เดียวกับหน้าเว็บ — build ครั้งเดียวใช้ทั้งคู่) ----------
+async function launchMesWeb(u) {
+  if (u.proc || u.launching) return pushStatus(u);
+  const web = units.get('web');
+  if (web && web.building) {
+    // หน้าเว็บกำลัง build -> launchWeb เปิดให้เองเมื่อเสร็จ (resumeMesWeb)
+    log(u.def.id, 'รอหน้าเว็บ build เสร็จก่อน แล้วจะเปิดให้เอง');
+    return setStatus(u, 'starting');
+  }
+  if (!fs.existsSync(viteBin) || !fs.existsSync(path.join(distDir(), 'index.html'))) {
+    log(u.def.id, '[Error] ยังไม่มีหน้าเว็บที่ build ไว้ — กด Start "หน้าเว็บ (Vite)" ก่อน', 'error');
+    u.wantRunning = false;
+    return setStatus(u, 'failed');
+  }
+  u.launching = true;
+  setStatus(u, 'starting');
+  try {
+    await freePort(u.def.port);
+  } finally {
+    u.launching = false;
+  }
+  if (!u.wantRunning) return setStatus(u, 'stopped');
+  if (u.proc) return pushStatus(u);
+  startPreview(u);
+  log(u.def.id, `🚀 หน้า MES พร้อม: https://${getLocalIP()}:${u.def.port}/MES`);
+}
+
+function resumeMesWeb() {
+  const m = units.get('mesweb');
+  if (m && m.wantRunning && !m.proc) launchMesWeb(m);
+}
+
+async function launchWebInner(u, { rebuild = true } = {}) {
   if (!fs.existsSync(viteBin)) {
     log('web', `[Error] ไม่พบ Vite ที่ ${viteBin} กรุณารัน npm install ในโฟลเดอร์โปรเจกต์ก่อน`, 'error');
     u.wantRunning = false;
@@ -218,16 +259,19 @@ async function launchWeb(u, { rebuild = true } = {}) {
       }
       log('web', 'ใช้หน้าเว็บที่ build ไว้ครั้งก่อนแทน');
     } else {
-      // หยุด preview เดิม -> สลับโฟลเดอร์ -> เปิดใหม่ (ดับแค่ช่วงนี้)
-      if (u.proc) {
-        const old = u.proc;
-        u.proc = null;
-        await new Promise((resolve) => {
-          old.once('exit', resolve);
-          killTree(old);
-          setTimeout(resolve, 5000);
-        });
-      }
+      // หยุด preview เดิม (5173 + หน้า MES 5174 ที่ใช้ dist เดียวกัน) -> สลับโฟลเดอร์ -> เปิดใหม่ (ดับแค่ช่วงนี้)
+      const mesWeb = units.get('mesweb');
+      const olds = [u, mesWeb].filter((x) => x && x.proc).map((x) => {
+        const old = x.proc;
+        x.proc = null; // handleExit ไม่นับเป็นดับเอง
+        if (x !== u) setStatus(x, 'starting');
+        return old;
+      });
+      await Promise.all(olds.map((old) => new Promise((resolve) => {
+        old.once('exit', resolve);
+        killTree(old);
+        setTimeout(resolve, 5000);
+      })));
       try {
         swapDist();
       } catch (err) {
@@ -246,6 +290,7 @@ async function launchWeb(u, { rebuild = true } = {}) {
 
 // ---------- คำสั่งรวม ----------
 function launch(u, opts) {
+  if (u.def.id === 'mesweb') return launchMesWeb(u);
   return u.def.id === 'web' ? launchWeb(u, { rebuild: false, ...opts }) : launchService(u);
 }
 
@@ -293,11 +338,12 @@ async function restartUnit(id) {
 
 async function startAll() {
   for (const u of units.values()) {
-    if (u.def.id === 'web') continue;
+    if (u.def.id === 'web' || u.def.id === 'mesweb') continue;
     await startUnit(u.def.id);
     await new Promise((r) => setTimeout(r, 400));
   }
   await startUnit('web', { rebuild: true });
+  if (units.has('mesweb')) await startUnit('mesweb');
 }
 
 async function stopAll() {
@@ -337,7 +383,7 @@ async function healthTick() {
       }
       continue;
     }
-    const ok = u.def.id === 'web' ? await checkTcp(u.def.port) : await checkHttp(u.def.port);
+    const ok = u.def.id === 'web' || u.def.id === 'mesweb' ? await checkTcp(u.def.port) : await checkHttp(u.def.port);
     const next = ok ? 'running' : u.status === 'running' ? 'unhealthy' : u.status;
     if (ok !== u.healthy || next !== u.status) {
       u.healthy = ok;
@@ -368,7 +414,7 @@ function initUnits() {
     log('launcher', `[Error] อ่าน services.json ไม่ได้: ${err.message}`, 'error');
     return [];
   }
-  const defs = [...cfg.services, { ...cfg.web, id: 'web' }];
+  const defs = [...cfg.services, { ...cfg.web, id: 'web' }, ...(cfg.mesWeb ? [{ ...cfg.mesWeb, id: 'mesweb' }] : [])];
   for (const def of defs) {
     if (!units.has(def.id)) {
       units.set(def.id, { def, proc: null, status: 'stopped', wantRunning: false, crashes: [], healthy: false });

@@ -1,3 +1,5 @@
+// TEMP: ย้าย /MES 5173 → 5174 — ต้องเป็นบรรทัดแรก (รับค่าตั้งก่อน socket.js อ่าน deviceId) / ถอดพร้อม migratePort.js
+import './components/mes/update/migratePort';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';

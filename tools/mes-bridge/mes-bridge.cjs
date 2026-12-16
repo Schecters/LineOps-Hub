@@ -17,7 +17,7 @@
 //
 //  ตั้งค่าในไฟล์ mes-bridge.config.json (โฟลเดอร์เดียวกัน) หรือ environment variable:
 //   port      / MES_BRIDGE_PORT       port ของหน้าเว็บบนเครื่องนี้ (default 18080, ฟังแค่ 127.0.0.1)
-//   origins   / MES_BRIDGE_ORIGINS    เว็บที่อนุญาตให้เรียก (default https://10.204.206.1:5173)
+//   origins   / MES_BRIDGE_ORIGINS    เว็บที่อนุญาตให้เรียก (default https://10.204.206.1:5174 (หน้า /MES) และ :5173 (เดิม))
 //   shareTo   / MES_BRIDGE_SHARE_TO   IP ของ PC อื่นที่ให้อ่านผ่านเครื่องนี้ (ว่าง = ไม่แชร์)
 //   peerPort  / MES_BRIDGE_PEER_PORT  port ที่เปิดให้ PC อื่น (default 18081)
 //   upstream  / MES_BRIDGE_UPSTREAM   "IP:port" ของ Bridge ที่ต่อ Keyence อยู่ (ตั้ง = เครื่องนี้ไม่ต่อ Keyence เอง)
@@ -38,7 +38,7 @@ const net = require('net');
 const fs = require('fs');
 const path = require('path');
 
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 const STARTED_AT = Date.now(); // ใช้สร้าง runId
 
 const CONFIG_FILE = path.join(__dirname, 'mes-bridge.config.json');
@@ -55,7 +55,7 @@ const listOf = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map((s
 
 const PORT = Number(process.env.MES_BRIDGE_PORT || fileConfig.port || 18080);
 const ALLOWED_ORIGINS = listOf(process.env.MES_BRIDGE_ORIGINS || fileConfig.origins ||
-  'https://10.204.206.1:5173,https://localhost:5173,http://localhost:5173');
+  'https://10.204.206.1:5174,https://10.204.206.1:5173,https://localhost:5174,https://localhost:5173,http://localhost:5173');
 const SHARE_TO = listOf(process.env.MES_BRIDGE_SHARE_TO || fileConfig.shareTo);
 const PEER_PORT = Number(process.env.MES_BRIDGE_PEER_PORT || fileConfig.peerPort || 18081);
 const UPSTREAM = String(process.env.MES_BRIDGE_UPSTREAM || fileConfig.upstream || '').trim();
@@ -517,7 +517,8 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   try {
     if (req.method === 'GET' && url.pathname === '/health') {
-      return sendJson(res, 200, { success: true, name: 'mes-bridge', version: VERSION, upstream: UPSTREAM || null });
+      // origins: หน้า /MES ที่ 5173 ดูว่า Bridge อนุญาต :5174 แล้วหรือยัง ก่อนย้ายไป 5174 (src/components/mes/update/migratePort.js)
+      return sendJson(res, 200, { success: true, name: 'mes-bridge', version: VERSION, upstream: UPSTREAM || null, origins: ALLOWED_ORIGINS });
     }
     if (req.method === 'POST' && SCANNER_PATHS.includes(url.pathname)) {
       const body = await readBody(req);

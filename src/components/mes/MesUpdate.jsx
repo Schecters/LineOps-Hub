@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { socket, deviceId } from "../../socket";
 import MesLogin from "../../pages/MesLogin";
-import { openSerialScanner } from "./serialScanner";
+import { openSerialScanner, pickSerialPort, serialPortLabel } from "./serialScanner";
 import { changedStationIds } from "../../shared/mesTerminalConfig";
 import {
   API_URL, MES_AUTH_KEY, MES_LOCKED_KEY, MES_TERMINAL_KEY, MES_STATIONS_KEY, MES_MODBUS_KEY, MES_QUAL_KEY, MES_WO_KEY,
@@ -14,6 +14,7 @@ import {
 } from "./update/scanner";
 import { mesStyles, resultBadge, statusPill } from "./update/styles";
 import useAutoReload from "./update/useAutoReload";
+import { useMoveToMesPort } from "./update/migratePort";
 import useAnnouncements from "./update/useAnnouncements";
 import useConfigSync from "./update/useConfigSync";
 import AnnouncementPopup from "./update/AnnouncementPopup";
@@ -22,7 +23,7 @@ import WoPanel from "./update/WoPanel";
 import DefectPopup from "./update/DefectPopup";
 import SettingsPanel from "./update/SettingsPanel";
 
-// 🏭 MES Update (เปิดที่ https://<server>:5173/MES)
+// 🏭 MES Update (เปิดที่ https://<server>:5174/MES — เปิดที่ 5173 จะย้ายมาเอง update/migratePort.js)
 //  - operator login ด้วยรหัสพนักงาน → เลือก WO ครั้งเดียว (ใช้กับทุก station) → Lock station ที่จะใช้
 //  - แสดง Progress ของ WO (Output / Target) จาก WMS ผ่าน /api/mes/wo-progress (โหลดใหม่ทุก 30 วินาที)
 //  - เครื่องนี้ตั้งการเชื่อมต่อ "ครั้งเดียว" (ต่อเครื่อง): กล้อง Keyence (TCP / Modbus ผ่าน MES Bridge) หรือ Scanner COM port (Web Serial)
@@ -230,6 +231,8 @@ export default function MesUpdate({ isDarkMode = false }) {
 
   // ---------- เว็บรุ่นใหม่ (server กด Restart หน้าเว็บ = build ใหม่) → รีเฟรชเอง (update/useAutoReload.js) ----------
   useAutoReload(sendingRef, showSettings || Boolean(defectPopup));
+  // TEMP: เปิดที่ 5173 → ย้ายไป 5174 พร้อมค่าตั้งของเครื่อง (update/migratePort.js)
+  useMoveToMesPort(sendingRef, showSettings || Boolean(defectPopup), modbusCfg);
 
   // ---------- โหลดข้อมูล ----------
   const fetchLogs = useCallback(async () => {
@@ -509,6 +512,21 @@ export default function MesUpdate({ isDarkMode = false }) {
       close(); // Unlock / ออกจากระบบ / เปลี่ยนการตั้งค่า / ปิดหน้า -> ปิด port ให้โปรแกรมอื่นใช้ได้
     };
   }, [serialActive, modbusCfg, routeScan]);
+
+  // อนุญาต COM port ในเว็บนี้ (popup ของเบราว์เซอร์) — loop ด้านบนลองเปิดใหม่ทุก 3 วิ จะเจอ port เอง ไม่เปลี่ยนค่าตั้ง
+  const grantSerialPort = useCallback(async () => {
+    try {
+      const picked = await pickSerialPort();
+      const cfg = modbusCfgRef.current;
+      if ((picked.usb_vendor_id ?? null) !== (cfg?.usb_vendor_id ?? null) || (picked.usb_product_id ?? null) !== (cfg?.usb_product_id ?? null)) {
+        setMessage({ type: "error", text: `เลือก ${picked.port_label} ไม่ตรงกับที่ตั้งไว้ (${serialPortLabel(cfg)}) — เลือกใหม่ หรือให้ ME เปลี่ยนในหน้าตั้งค่า` });
+        return;
+      }
+      setMessage({ type: "ok", text: `อนุญาต ${picked.port_label} แล้ว — กำลังเชื่อมต่อ Scanner` });
+    } catch (err) {
+      setMessage({ type: "error", text: err.message });
+    }
+  }, []);
 
   useEffect(() => {
     if (!mesAuth || !modbusReady || !hasLocked || isSerialMode(modbusCfg)) return;
@@ -822,7 +840,16 @@ export default function MesUpdate({ isDarkMode = false }) {
             ) : !hasLocked ? (
               <span className="text-gray-400">เครื่องสแกน {scannerAddr} — รอ Lock station</span>
             ) : modbusStatus?.ok === false ? (
-              <span className="text-rose-500 font-bold">เครื่องสแกน {scannerAddr}: {modbusStatus.text}</span>
+              <span className="text-rose-500 font-bold">
+                เครื่องสแกน {scannerAddr}: {modbusStatus.text}
+                {/* COM ที่ยังไม่ได้อนุญาตในเว็บนี้ (เช่น เพิ่งย้ายมา port ใหม่) → กดเลือกได้เลย ไม่ต้องเข้าหน้าตั้งค่า */}
+                {isSerialMode(modbusCfg) && /^ไม่พบ COM port/.test(modbusStatus.text || "") && (
+                  <button type="button" onClick={grantSerialPort}
+                    className="ml-2 px-2 py-0.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold">
+                    เชื่อมต่อ Scanner (เลือก COM)
+                  </button>
+                )}
+              </span>
             ) : (
               <span className="text-emerald-500 font-bold">● เครื่องสแกน {scannerAddr} พร้อมรับค่า</span>
             )}

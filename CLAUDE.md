@@ -132,7 +132,13 @@ git push
 - Daily PM Checklist: API `src/api/routes/pmChecklist.js`, ตาราง `automation_lines.pm_*` (สร้างอัตโนมัติใน `db.js`)
   - หน้า `DailyCheckList.jsx` (กรอก/ประวัติ/อนุมัติ) และ `PmChecklistBuilder.jsx` (สร้างแม่แบบ: admin, me)
   - ผู้อนุมัติ: ตำแหน่ง Line (owner/leader/supervisor จาก `line_owners`) หรือ role (me/ie/q/pd/admin), Admin อนุมัติแทนได้ทุกขั้น
-- MES Update: เปิดที่ `https://10.204.206.1:5173/MES` เท่านั้น (ไม่มีเมนูใน dashboard) หน้า login `src/pages/MesLogin.jsx`,
+- MES Update: เปิดที่ `https://10.204.206.1:5174/MES` (ไม่มีเมนูใน dashboard) หน้า login `src/pages/MesLogin.jsx`,
+  - **port 5174** = `vite preview` ตัวที่ 2 จาก `dist` เดียวกับ 5173 (`mesWeb` ใน `services.json`, launcher แถว "หน้า MES /MES (5174)")
+    Restart "หน้าเว็บ (Vite)" = build ครั้งเดียว แล้วสลับทั้ง 5173 + 5174 / API ผ่าน proxy ชุดเดียวกัน
+  - **TEMP ย้าย 5173 → 5174** (`src/components/mes/update/migratePort.js`, ถอดได้ภายหลัง: ลบไฟล์ + import ใน `src/main.jsx` + `useMoveToMesPort` ใน `MesUpdate.jsx`):
+    เปิด 5173/MES → ย้ายไป 5174 เองตอนว่าง พร้อม localStorage `deviceId` / `isDarkMode` / `mes*` ทาง `#mesmigrate=` (ไม่รวม token dashboard)
+    5174 รับค่าเฉพาะเมื่อยังไม่มีค่า `mes*` · ย้ายเมื่อ 5174 เข้าถึงได้ + (ถ้าใช้ Bridge) Bridge `/health` มี `:5174` ใน `origins` (Bridge 1.5.0)
+    Scanner COM: สิทธิ์ผูก port → ที่ 5174 กดปุ่ม "เชื่อมต่อ Scanner (เลือก COM)" ข้างสถานะเครื่องสแกน 1 ครั้ง
   หน้าใช้งาน `src/components/mes/MesUpdate.jsx`, API `src/api/routes/mes.js` — **ไม่ใช้ Database เอง** (อาการ / ประวัติงานเสียอยู่ที่ service data เรียกผ่าน `internalFetch`)
   - operator login ด้วยรหัสพนักงาน ต้องเคยทำข้อสอบ (มีรหัสในไฟล์ Excel คะแนนสอบไฟล์ใดก็ได้ใน `auth.excel_configs`
     ฟังก์ชัน `findOperatorExams` ใน `src/api/lib/operatorExams.js`, เรียกตรงได้ที่ `/api/operator-exam-check?employee_id=`)
@@ -155,7 +161,7 @@ git push
     (`src/components/mes/serialScanner.js`, ไม่ใช้ Bridge, Chrome / Edge เท่านั้น, ต้องเป็น https ที่เบราว์เซอร์ถือว่า secure context)
     ค่าเก็บใน `mesModbus` `{ mode: "serial", baud_rate, data_bits, parity, stop_bits, terminator, usb_vendor_id, usb_product_id }`
     เบราว์เซอร์ไม่บอกชื่อ COM → เลือก port ครั้งแรกผ่าน popup แล้วจำด้วย USB VID / PID / เปิด port เฉพาะระหว่าง Lock (ทีละแท็บ) หลุด = ลองใหม่ทุก 3 วิ
-    ถ้าเปลี่ยน URL เว็บ ต้องเพิ่มใน `MES_BRIDGE_ORIGINS` ของ Bridge
+    ถ้าเปลี่ยน URL เว็บ ต้องเพิ่มใน `MES_BRIDGE_ORIGINS` ของ Bridge (default 1.5.0 = `:5174` + `:5173`)
     **relay** (`"relay": { scanner, listenPort: 9005, allow }` ใน `mes-bridge.config.json`): โปรแกรมอื่น (เช่น Themister_Real) ต่อ Keyence ผ่าน Bridge
     ค่าเริ่มต้นส่ง QR ให้ทันที (Themister_Real รอ SN แค่ 10 วิ กักไว้ = SN เหลื่อมชิ้น) / `holdUntilWeb: true` = รอหน้าเว็บส่ง MES ไม่เกิน 8 วิหลังสแกน
     Keyence หลุด = ตัดโปรแกรมที่ต่อ relay ทุกตัว / `/tcp/read` มี `runId` (Bridge เริ่มใหม่ seq นับใหม่ หน้าเว็บส่ง `run_id` กลับ)
