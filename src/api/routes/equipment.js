@@ -2,7 +2,7 @@ import express from 'express';
 import crypto from 'crypto';
 import { pool, ensureEquipmentTables } from '../lib/db.js';
 import { authenticateToken, requireRoles } from '../middleware/auth.js';
-import { io } from '../lib/realtime.js';
+import { io, userRoom } from '../lib/realtime.js';
 import { getClientIp } from '../lib/clientIp.js';
 import { newApiKey, encryptKey, decryptKey, sameKey, serverCertInfo } from '../lib/chromaStation.js';
 import { getLineInfo } from '../lib/mesClient.js';
@@ -95,6 +95,9 @@ const publicAgent = (a) => ({
   version: a.version,
   ip: a.ip,
   running: a.running,
+  capabilities: Array.isArray(a.capabilities) ? a.capabilities : [],
+  config: a.config || null,
+  configRev: a.config_rev || 0,
   lastSeen: a.last_seen,
   online: !!a.last_seen && Date.now() - new Date(a.last_seen).getTime() < ONLINE_MS,
   createdBy: a.created_by,
@@ -209,6 +212,145 @@ const normDevice = (d) => {
   };
 };
 
+// ---------- ค่าตั้งของโปรแกรม (PowerSupplySnMonitor) — แก้ได้ทั้งที่ PC และหน้าเว็บ (rev ใหม่กว่าชนะ) ----------
+//  { deviceCount, port, intervalMs, timeoutMs, command, terminator, line, station,
+//    devices: [{ slot, enabled, name, ip, mode: 'realtime'|'manual', expectedSn }] }
+const MAX_CONFIG_DEVICES = 20;
+const TERMINATORS = ['Auto', 'LF', 'CRLF'];
+const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+const clampInt = (v, min, max, def) => {
+  const n = asInt(v);
+  return n === null ? def : Math.min(max, Math.max(min, n));
+};
+
+// strict = มาจากหน้าเว็บ (IP ของเครื่องที่ใช้ต้องถูกต้อง) / ไม่ strict = PC รายงานมา (เก็บตามจริง)
+const normConfig = (c, strict) => {
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return { error: 'config ไม่ถูกต้อง' };
+  const list = Array.isArray(c.devices) ? c.devices.slice(0, MAX_CONFIG_DEVICES) : [];
+  const devices = [];
+  for (let i = 0; i < MAX_CONFIG_DEVICES; i++) {
+    const d = list.find((x) => asInt(x?.slot) === i + 1) || list[i] || {};
+    devices.push({
+      slot: i + 1,
+      enabled: d.enabled === true,
+      name: str(d.name, 100) || '',
+      ip: str(d.ip, 64) || '',
+      mode: d.mode === 'manual' ? 'manual' : 'realtime',
+      expectedSn: str(d.expectedSn, 200) || '',
+    });
+  }
+  const config = {
+    deviceCount: clampInt(c.deviceCount, 1, MAX_CONFIG_DEVICES, 4),
+    port: clampInt(c.port, 1, 65535, 5025),
+    intervalMs: clampInt(c.intervalMs, 200, 60000, 1000),
+    timeoutMs: clampInt(c.timeoutMs, 200, 30000, 2000),
+    command: str(c.command, 60) || 'Auto',
+    terminator: TERMINATORS.includes(c.terminator) ? c.terminator : 'Auto',
+    line: str(c.line, 100) || '',
+    station: str(c.station, 100) || '',
+    devices,
+  };
+  if (strict) {
+    for (const d of devices.slice(0, config.deviceCount)) {
+      if (d.enabled && !IPV4.test(d.ip)) return { error: `เครื่อง #${d.slot}: IP "${d.ip}" ไม่ถูกต้อง` };
+    }
+  }
+  return { config };
+};
+
+// ---------- คำสั่งจากหน้าเว็บ → PC (long-poll: PC ค้าง GET /commands ไว้ / server ตอบทันทีที่มีคำสั่ง) ----------
+//  เก็บในหน่วยความจำ (service chroma process เดียว) — PC ไม่มารับใน 30 วิ = แจ้งผู้สั่งว่าไม่สำเร็จ
+const CMD_TTL_MS = 30 * 1000;
+const CMD_RESULT_MS = 90 * 1000; // ส่งถึง PC แล้วแต่ไม่ตอบผล (อ่านทุกเครื่อง Manual อาจนาน)
+const LONG_POLL_MAX_SEC = 25;
+const hubs = new Map(); // agentId → { queue: [], waiters: Set<fn> }
+const commands = new Map(); // cmdId → { id, agentId, action, slot, by, byName, timer }
+
+const hubOf = (agentId) => {
+  let h = hubs.get(agentId);
+  if (!h) hubs.set(agentId, (h = { queue: [], waiters: new Set() }));
+  return h;
+};
+const wakeAgent = (agentId) => {
+  const h = hubs.get(agentId);
+  if (h) for (const w of [...h.waiters]) w();
+};
+const commandResult = (cmd, ok, message) => {
+  if (!commands.has(cmd.id)) return;
+  commands.delete(cmd.id);
+  clearTimeout(cmd.timer);
+  const h = hubs.get(cmd.agentId);
+  if (h) h.queue = h.queue.filter((c) => c.id !== cmd.id);
+  const data = { id: cmd.id, agentId: cmd.agentId, action: cmd.action, slot: cmd.slot ?? null, ok: !!ok, message: message || '' };
+  if (cmd.by) io.to(userRoom(cmd.by)).emit('equipment_command', data);
+  io.emit('equipment_changed', { agentId: cmd.agentId });
+};
+const enqueueCommand = (agentId, action, slot, user) => {
+  const cmd = { id: crypto.randomUUID(), agentId, action, slot: slot ?? null, by: user?.employee_id ?? null, byName: user?.name || '' };
+  cmd.timer = setTimeout(() => commandResult(cmd, false, 'PC ไม่ได้รับคำสั่ง (โปรแกรมไม่ได้เปิด / ต่อ server ไม่ได้)'), CMD_TTL_MS);
+  commands.set(cmd.id, cmd);
+  hubOf(agentId).queue.push(cmd);
+  wakeAgent(agentId);
+  return cmd;
+};
+
+// PC มารับคำสั่ง: ?wait=วินาที (≤25) &rev=rev ค่าตั้งที่ PC มีอยู่ → ค่าตั้งที่หน้าเว็บแก้ใหม่กว่า = ส่งคำสั่ง config ให้
+router.get('/api/equipment/commands', authAgent, async (req, res) => {
+  const agentId = req.agent.id;
+  const wait = clampInt(req.query.wait, 0, LONG_POLL_MAX_SEC, LONG_POLL_MAX_SEC);
+  const pcRev = asInt(req.query.rev);
+
+  const take = async () => {
+    const out = [];
+    if (pcRev !== null) {
+      const entry = await getAgent(agentId).catch(() => null);
+      const a = entry?.row;
+      if (a?.config && (a.config_rev || 0) > pcRev) out.push({ id: `config-${a.config_rev}`, action: 'config', rev: a.config_rev, config: a.config });
+    }
+    const h = hubOf(agentId);
+    for (const c of h.queue.splice(0)) {
+      out.push({ id: c.id, action: c.action, slot: c.slot, by: c.byName });
+      // ส่งถึง PC แล้ว → รอผล (นานกว่าเดิม)
+      clearTimeout(c.timer);
+      c.timer = setTimeout(() => commandResult(c, false, 'PC ไม่ตอบผลคำสั่ง'), CMD_RESULT_MS);
+    }
+    return out;
+  };
+
+  let out = await take();
+  if (!out.length && wait > 0) {
+    const h = hubOf(agentId);
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        h.waiters.delete(finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, wait * 1000);
+      h.waiters.add(finish);
+      req.on('close', finish);
+    });
+    if (res.writableEnded || req.destroyed) return;
+    out = await take();
+  }
+  res.json({ success: true, commands: out });
+});
+
+// PC ส่งผลคำสั่ง
+router.post('/api/equipment/commands/:id/result', authAgent, (req, res) => {
+  const id = String(req.params.id);
+  if (id.startsWith('config-')) {
+    io.emit('equipment_changed', { agentId: req.agent.id });
+    return res.json({ success: true });
+  }
+  const cmd = commands.get(id);
+  if (cmd && cmd.agentId === req.agent.id) commandResult(cmd, req.body?.ok === true, str(req.body?.message, 500));
+  res.json({ success: true });
+});
+
 router.post('/api/equipment/report', authAgent, async (req, res) => {
   const body = req.body || {};
   if (!Array.isArray(body.devices) || body.devices.length > MAX_DEVICES) return fail(res, 400, `devices ต้องเป็น array ไม่เกิน ${MAX_DEVICES} รายการ`);
@@ -231,7 +373,13 @@ router.post('/api/equipment/report', authAgent, async (req, res) => {
     // Line / Station ของ PC (ตั้งที่โปรแกรม ครั้งเดียวทั้งเครื่อง) — โปรแกรมรุ่นเก่าไม่ส่ง = ใช้ของอุปกรณ์ตัวแรก
     line: str(body.agent?.line, 100) ?? devices[0]?.line ?? null,
     station: str(body.agent?.station, 100) ?? devices[0]?.station ?? null,
+    capabilities: Array.isArray(body.agent?.capabilities)
+      ? body.agent.capabilities.map((x) => str(x, 20)).filter(Boolean).slice(0, 20)
+      : null,
   };
+  // ค่าตั้งที่ PC รายงาน — เก็บเมื่อ rev ใหม่กว่าที่มี (หน้าเว็บแก้ใหม่กว่า = ไม่ทับ, PC จะได้ค่านั้นตอนรับคำสั่ง)
+  const pcRev = asInt(body.configRev);
+  const pcConfig = body.config && pcRev !== null && pcRev > (a.config_rev || 0) ? normConfig(body.config, false).config : null;
 
   const client = await pool.connect().catch(() => null);
   if (!client) return fail(res, 503, 'ต่อ Database ไม่ได้');
@@ -295,12 +443,23 @@ router.post('/api/equipment/report', authAgent, async (req, res) => {
       changed = true;
     }
 
+    const capsJson = info.capabilities ? JSON.stringify(info.capabilities) : null;
     const agentDiff = info.agent_type !== a.agent_type || info.version !== a.version || info.running !== a.running || info.ip !== a.ip ||
-      info.line !== (a.line ?? null) || info.station !== (a.station ?? null);
-    if (agentDiff || !a.last_seen || now - new Date(a.last_seen) >= SEEN_WRITE_MS) {
+      info.line !== (a.line ?? null) || info.station !== (a.station ?? null) ||
+      capsJson !== (a.capabilities ? JSON.stringify(a.capabilities) : null);
+    if (pcConfig) {
+      // WHERE config_rev < $3 กันทับค่าที่หน้าเว็บเพิ่งบันทึกพร้อมกัน
       await client.query(
-        `UPDATE ${T}.equipment_agents SET agent_type=$2, version=$3, running=$4, ip=$5, last_seen=$6, line=$7, station=$8 WHERE id = $1`,
-        [a.id, info.agent_type, info.version, info.running, info.ip, now, info.line, info.station]
+        `UPDATE ${T}.equipment_agents SET config = $2, config_rev = $3 WHERE id = $1 AND config_rev < $3`,
+        [a.id, JSON.stringify(pcConfig), pcRev]
+      );
+      changed = true;
+    }
+    if (agentDiff || pcConfig || !a.last_seen || now - new Date(a.last_seen) >= SEEN_WRITE_MS) {
+      await client.query(
+        `UPDATE ${T}.equipment_agents SET agent_type=$2, version=$3, running=$4, ip=$5, last_seen=$6, line=$7, station=$8, capabilities=$9
+          WHERE id = $1`,
+        [a.id, info.agent_type, info.version, info.running, info.ip, now, info.line, info.station, capsJson]
       );
       forgetAgent(a.id);
       if (agentDiff || !a.last_seen || now - new Date(a.last_seen) >= ONLINE_MS) changed = true; // เพิ่งกลับมา online
@@ -314,7 +473,8 @@ router.post('/api/equipment/report', authAgent, async (req, res) => {
     client.release();
   }
   if (changed) io.emit('equipment_changed', { agentId: a.id });
-  res.json({ success: true, agentId: a.id, name: a.name });
+  // configRev = rev ค่าตั้งที่ server มี → PC ที่แก้ค่าเองใช้เลขต่อจากนี้ (กันเลขชนกับที่หน้าเว็บแก้)
+  res.json({ success: true, agentId: a.id, name: a.name, configRev: Math.max(a.config_rev || 0, pcConfig ? pcRev : 0) });
 });
 
 // ---------- หน้าเว็บ (admin, me) ----------
@@ -402,6 +562,53 @@ router.put('/api/equipment/agents/:id', auth, wrap(async (req, res) => {
   forgetAgent(rows[0].id);
   io.emit('equipment_changed', { agentId: rows[0].id });
   res.json({ success: true, agent: publicAgent(rows[0]) });
+}));
+
+// แก้ค่าตั้งของโปรแกรมจากหน้าเว็บ — baseRev ต้องตรงกับที่เก็บ (มีคนแก้ก่อน = 409) / PC ได้ค่าใหม่ตอนมารับคำสั่ง (ปิดอยู่ = ตอนเปิดครั้งถัดไป)
+router.put('/api/equipment/agents/:id/config', auth, wrap(async (req, res) => {
+  const id = asInt(req.params.id);
+  const { config, error } = normConfig(req.body?.config, true);
+  if (error) return fail(res, 400, error);
+  const baseRev = asInt(req.body?.baseRev);
+  const { rows: cur } = await pool.query(`SELECT config, config_rev FROM ${T}.equipment_agents WHERE id = $1`, [id]);
+  if (!cur[0]) return fail(res, 404, 'ไม่พบ PC นี้');
+  if (!cur[0].config) return fail(res, 409, 'PC นี้ยังไม่เคยส่งค่าตั้งมา — อัปเดตโปรแกรมบน PC เป็นรุ่นใหม่ก่อน');
+  const { rows } = await pool.query(
+    `UPDATE ${T}.equipment_agents SET config = $2, config_rev = config_rev + 1 WHERE id = $1 AND config_rev = $3 RETURNING *`,
+    [id, JSON.stringify(config), baseRev]
+  );
+  if (!rows[0]) return fail(res, 409, 'ค่าตั้งถูกแก้ไปแล้ว (ที่ PC หรือคนอื่น) — โหลดใหม่แล้วแก้อีกครั้ง');
+  forgetAgent(id);
+  wakeAgent(id);
+  io.emit('equipment_changed', { agentId: id });
+  console.log(`equipment: ${req.user.employee_id} แก้ค่าตั้ง PC ${id} → rev ${rows[0].config_rev}`);
+  res.json({ success: true, agent: publicAgent(rows[0]) });
+}));
+
+// สั่ง PC: read (เครื่อง Manual: เชื่อมต่อ → อ่าน SN → ตัดการเชื่อมต่อ, slot ว่าง = ทุกเครื่อง Manual) / start / stop (เครื่อง Realtime)
+//  ผลส่งกลับทาง socket equipment_command ไปที่ห้องของผู้สั่ง
+router.post('/api/equipment/agents/:id/command', auth, wrap(async (req, res) => {
+  const id = asInt(req.params.id);
+  const action = String(req.body?.action || '');
+  if (!['read', 'start', 'stop'].includes(action)) return fail(res, 400, 'action ต้องเป็น read / start / stop');
+  const slot = req.body?.slot === undefined || req.body?.slot === null ? null : asInt(req.body.slot);
+  const { rows } = await pool.query(`SELECT * FROM ${T}.equipment_agents WHERE id = $1`, [id]);
+  const a = rows[0];
+  if (!a) return fail(res, 404, 'ไม่พบ PC นี้');
+  if (!publicAgent(a).online) return fail(res, 409, 'PC นี้ offline (โปรแกรมไม่ได้เปิด / ต่อ server ไม่ได้)');
+  if (!Array.isArray(a.capabilities) || !a.capabilities.includes(action)) {
+    return fail(res, 409, 'โปรแกรมบน PC นี้ยังไม่รองรับคำสั่งจากเว็บ — อัปเดตโปรแกรมเป็นรุ่นใหม่');
+  }
+  if (action === 'read') {
+    const { rows: dev } = await pool.query(
+      `SELECT slot FROM ${T}.equipment_devices WHERE agent_id = $1 AND extra->>'mode' = 'manual' AND ($2::int IS NULL OR slot = $2)`,
+      [id, slot]
+    );
+    if (!dev.length) return fail(res, 400, slot ? `เครื่อง #${slot} ไม่ได้ตั้งเป็นโหมดกดอ่าน (Manual)` : 'PC นี้ไม่มีเครื่องโหมดกดอ่าน (Manual)');
+  }
+  const cmd = enqueueCommand(id, action, slot, req.user);
+  console.log(`equipment: ${req.user.employee_id} สั่ง ${action}${slot ? ` #${slot}` : ''} ที่ PC ${id}`);
+  res.json({ success: true, id: cmd.id });
 }));
 
 // สร้าง key ใหม่ — key เดิมใช้ไม่ได้ทันที (ผูกเครื่องเดิมไว้เหมือนเดิม)

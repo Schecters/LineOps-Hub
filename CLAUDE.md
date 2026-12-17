@@ -272,6 +272,13 @@ git push
     `GET /api/equipment/lineinfo` (Line / Station จาก MES, cache 5 นาที), `POST /api/equipment/report` `{ agent: { type, version, running }, devices: [{ slot, type, name, address, line, station, sn, model, status, lastRead, extra }] }`
     = รายการทั้งหมดของ PC (slot ที่หายไป = ลบ + history `removed`) · sn ว่าง (offline) = คง SN เดิม · history: `first_seen` / `sn_changed` / `moved` / `removed` · socket `equipment_changed`
   - หน้าเว็บ API (JWT admin, me): `GET /api/equipment?type=`, `GET /api/equipment/history?type=&sn=&line=&from=&to=`, `POST /api/equipment/agents` (+ `PUT /:id`, `POST /:id/rotate-key`, `POST /:id/unbind`, `DELETE /:id`)
+  - **โหมดต่อเครื่อง** (`extra.mode`): `realtime` = อ่านวนตอน Start / `manual` = กดอ่านทีละครั้ง (**เชื่อมต่อ → อ่าน SN → ตัดการเชื่อมต่อ**) — Start/Stop คุมเฉพาะ Realtime, Manual อ่านได้ทุกเมื่อที่โปรแกรมเปิด
+  - **สั่ง PC จากเว็บ**: `POST /api/equipment/agents/:id/command { action: read|start|stop, slot? }` (read = เฉพาะเครื่อง Manual, slot ว่าง = ทุกเครื่อง Manual)
+    → PC รับทาง **long-poll** `GET /api/equipment/commands?wait=25&rev=` (คิวในหน่วยความจำของ service chroma, ไม่มารับใน 30 วิ = ล้มเหลว)
+    → ผล `POST /api/equipment/commands/:id/result` → socket `equipment_command` ไปห้อง `userRoom(ผู้สั่ง)` · โปรแกรมบอกคำสั่งที่ทำได้ใน `agent.capabilities` (คอลัมน์ `capabilities`)
+  - **ค่าตั้งของโปรแกรมแก้จากเว็บได้** (ปุ่ม "⚙ ตั้งค่า" แท็บ PC, `AgentConfigEditor.jsx`): จำนวนเครื่อง / ชื่อ / IP PSU / โหมด / Expected SN / Port / Interval / Timeout / Command / Terminator / Line-Station
+    เก็บ `equipment_agents.config` + `config_rev` (รูปแบบ = `normConfig` ใน `routes/equipment.js`) · rev ใหม่กว่าชนะ: PC ส่ง `config` + `configRev` มากับ report (แก้ที่ PC = rev ต่อจาก `configRev` ที่ server ตอบ)
+    เว็บ `PUT /api/equipment/agents/:id/config { baseRev, config }` (baseRev ไม่ตรง = 409) → PC ได้ตอนมารับคำสั่ง (`rev` ที่ส่งมาต่ำกว่า = ส่ง `config` ให้, PC ปิด = ตอนเปิดครั้งถัดไป) · Realtime ที่รันอยู่ = PC หยุด → ใช้ค่าใหม่ → เริ่มใหม่เอง
   - โปรแกรม PC ตัวแรก: **PowerSupplySnMonitor** (`D:\Ninebansuan\JETEK MC_Control\PowerSupplySnMonitor`, WinForms .NET 8 — ไม่อยู่ใน repo นี้)
     อ่าน SN ของ Power Supply ทาง SCPI (`*IDN?` + คำสั่งสำรอง) 1-20 เครื่อง (ต่อเครื่องตั้งแค่ชื่อ + IP), **Line / Station เลือกครั้งเดียวต่อ PC** ที่แถบ Settings (dropdown จาก MES)
     ส่ง `agent.line` / `agent.station` → `equipment_agents.line / station` + ใส่ให้อุปกรณ์ทุกตัวของ PC · ส่งทุก 10 วิ + ทันทีที่เปลี่ยน

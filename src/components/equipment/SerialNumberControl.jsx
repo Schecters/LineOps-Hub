@@ -1,9 +1,12 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { socket } from "../../socket";
+import AgentConfigEditor from "./AgentConfigEditor";
 
 // 🏷️ Serial Number Control (แท็บใน Home, admin / me) — อุปกรณ์ที่มี SN อยู่ Line / Station ไหน
 //  - ข้อมูลมาจากโปรแกรมบน PC (agent) เช่น PowerSupplySnMonitor อ่าน SN ของ Power Supply ทาง SCPI แล้วส่งมา
-//    Line / Station กำหนดที่ PC (dropdown จาก MES) — หน้านี้แสดงอย่างเดียว
+//    Line / Station / IP / Interval / โหมด ตั้งได้ทั้งที่ PC และที่นี่ (ปุ่ม "ตั้งค่า" ในแท็บ PC — AgentConfigEditor.jsx)
+//  - สั่ง PC: "อ่าน SN" (เครื่องโหมด Manual: เชื่อมต่อ → อ่าน → ตัดการเชื่อมต่อ) / Start-Stop Realtime
+//    POST /api/equipment/agents/:id/command → ผลกลับทาง socket equipment_command
 //  - 1 PC = 1 Agent ID + API key ของตัวเอง (ลงทะเบียนที่แท็บ "PC / ลงทะเบียน") ผูกกับคอม 1 เครื่อง
 //  - API: /api/equipment (service chroma 5006, ตาราง automation_lines.equipment_*)
 //  - ชนิดอุปกรณ์ใหม่: เพิ่มชื่อใน DEVICE_TYPES บรรทัดเดียว (ไม่มีใน map = แสดงรหัสชนิด) — server ไม่ต้องแก้
@@ -14,9 +17,11 @@ const DEVICE_TYPES = {
 };
 const typeLabel = (t) => DEVICE_TYPES[t] || t || "-";
 const EVENT_LABEL = { first_seen: "พบครั้งแรก", sn_changed: "SN เปลี่ยน", moved: "ย้าย Line / Station", removed: "เอาออก" };
+const MODE_LABEL = { realtime: "Realtime", manual: "Manual (กดอ่าน)" };
+const ACTION_LABEL = { read: "อ่าน SN", start: "Start Realtime", stop: "Stop Realtime" };
 const STATUS_LABEL = {
   Online: "Online", Offline: "Offline", NoResponse: "ไม่ตอบ", NoSn: "อ่าน SN ไม่ได้", Connecting: "กำลังเชื่อมต่อ",
-  Detecting: "กำลังตรวจหาคำสั่ง", Stopped: "หยุดอ่าน",
+  Detecting: "กำลังตรวจหาคำสั่ง", Stopped: "หยุดอ่าน", Idle: "รอกดอ่าน",
 };
 
 const authHeaders = (json = false) => {
@@ -62,6 +67,8 @@ export default function SerialNumberControl({ isDarkMode = false }) {
   const [search, setSearch] = useState("");
   const [, setTick] = useState(0);
   const reloadTimer = useRef(null);
+  const [editing, setEditing] = useState(null); // agent ที่กำลังแก้ค่าตั้ง
+  const [pendingCmds, setPendingCmds] = useState({}); // cmdId → { key, label }
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -87,7 +94,19 @@ export default function SerialNumberControl({ isDarkMode = false }) {
       reloadTimer.current = setTimeout(load, 800);
     };
     socket.on("equipment_changed", onChanged);
+    const onCommand = (r) => {
+      setPendingCmds((p) => {
+        const c = p[r.id];
+        if (!c) return p;
+        setMessage({ type: r.ok ? "ok" : "error", text: `${c.label}: ${r.ok ? "สำเร็จ" : "ไม่สำเร็จ"}${r.message ? ` — ${r.message}` : ""}` });
+        const next = { ...p };
+        delete next[r.id];
+        return next;
+      });
+    };
+    socket.on("equipment_command", onCommand);
     return () => {
+      socket.off("equipment_command", onCommand);
       clearTimeout(first);
       clearInterval(timer);
       clearInterval(tick);
@@ -97,6 +116,28 @@ export default function SerialNumberControl({ isDarkMode = false }) {
   }, [load]);
 
   const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+
+  // ---------- สั่ง PC ----------
+  const cmdKey = (agentId, action, slot) => `${agentId}:${action}:${slot ?? "all"}`;
+  const isPending = (agentId, action, slot) => Object.values(pendingCmds).some((c) => c.key === cmdKey(agentId, action, slot));
+  const can = (a, action) => !!a?.online && (a.capabilities || []).includes(action);
+  const sendCommand = async (a, action, slot = null, deviceName = "") => {
+    if (action === "stop" && !window.confirm(`หยุดอ่าน Realtime ที่ "${a.name}"?`)) return;
+    const label = `${a.name}${slot ? ` / ${deviceName || `#${slot}`}` : ""} ${action === "read" && !slot ? "อ่าน SN ทุกเครื่อง Manual" : ACTION_LABEL[action]}`;
+    try {
+      const r = await callApi(`/equipment/agents/${a.id}/command`, { method: "POST", body: JSON.stringify({ action, slot }) });
+      setPendingCmds((p) => ({ ...p, [r.id]: { key: cmdKey(a.id, action, slot), label } }));
+      // กันค้าง: server แจ้งผลเองภายใน 90 วิ — เผื่อ socket หลุด
+      setTimeout(() => setPendingCmds((p) => {
+        if (!p[r.id]) return p;
+        const next = { ...p };
+        delete next[r.id];
+        return next;
+      }), 100000);
+    } catch (err) {
+      setMessage({ type: "error", text: `${label}: ${err.message}` });
+    }
+  };
   const lines = useMemo(() => [...new Set(devices.map((d) => d.line).filter(Boolean))].sort(), [devices]);
   const allTypes = useMemo(() => [...new Set([...Object.keys(DEVICE_TYPES), ...types])], [types]);
 
@@ -310,8 +351,10 @@ export default function SerialNumberControl({ isDarkMode = false }) {
                           <th className={th}>Model</th>
                           <th className={th}>Address</th>
                           <th className={th}>PC</th>
+                          <th className={th}>โหมด</th>
                           <th className={th}>สถานะ</th>
                           <th className={th}>อ่านล่าสุด</th>
+                          <th className={th}></th>
                         </tr>
                       </thead>
                       <tbody>
@@ -328,8 +371,19 @@ export default function SerialNumberControl({ isDarkMode = false }) {
                                 {a ? a.name : `#${d.agentId}`}
                                 <span className={`ml-1 ${textSub}`}>({a?.online ? "online" : "offline"})</span>
                               </td>
+                              <td className={td}>{MODE_LABEL[d.extra?.mode] || "-"}</td>
                               <td className={td}>{STATUS_LABEL[d.status] || d.status || "-"}</td>
                               <td className={`${td} ${textSub}`} title={formatTime(d.lastRead)}>{ago(d.lastRead || d.lastSeen)}</td>
+                              <td className={`${td} whitespace-nowrap`}>
+                                {d.extra?.mode === "manual" && (
+                                  <button type="button" className={btnGhost}
+                                    disabled={!can(a, "read") || isPending(d.agentId, "read", d.slot)}
+                                    title={can(a, "read") ? "เชื่อมต่อ → อ่าน SN → ตัดการเชื่อมต่อ" : "PC offline / โปรแกรมยังไม่รองรับ"}
+                                    onClick={() => sendCommand(a, "read", d.slot, d.name)}>
+                                    {isPending(d.agentId, "read", d.slot) ? "กำลังอ่าน..." : "อ่าน SN"}
+                                  </button>
+                                )}
+                              </td>
                             </tr>
                           );
                         })}
@@ -481,14 +535,35 @@ export default function SerialNumberControl({ isDarkMode = false }) {
                       </td>
                       <td className={td}>{deviceCount.get(a.id) || 0}</td>
                       <td className={td}>
-                        {a.online ? (a.running ? "online (กำลังอ่าน)" : "online (หยุดอ่าน)") : "offline"}
+                        {a.online ? (a.running ? "online (Realtime กำลังอ่าน)" : "online (Realtime หยุด)") : "offline"}
                         <span className={`block text-[11px] ${textSub}`}>{ago(a.lastSeen)}</span>
                       </td>
-                      <td className={`${td} whitespace-nowrap space-x-1`}>
+                      <td className={`${td} whitespace-nowrap space-y-1`}>
+                        <div className="space-x-1">
+                          {a.running ? (
+                            <button type="button" className={btnGhost} disabled={!can(a, "stop") || isPending(a.id, "stop")} onClick={() => sendCommand(a, "stop")}>
+                              {isPending(a.id, "stop") ? "กำลังหยุด..." : "■ Stop Realtime"}
+                            </button>
+                          ) : (
+                            <button type="button" className={btnGhost} disabled={!can(a, "start") || isPending(a.id, "start")} onClick={() => sendCommand(a, "start")}>
+                              {isPending(a.id, "start") ? "กำลังเริ่ม..." : "▶ Start Realtime"}
+                            </button>
+                          )}
+                          <button type="button" className={btnGhost}
+                            disabled={!can(a, "read") || isPending(a.id, "read") || !devices.some((d) => d.agentId === a.id && d.extra?.mode === "manual")}
+                            onClick={() => sendCommand(a, "read")}>
+                            {isPending(a.id, "read") ? "กำลังอ่าน..." : "อ่าน SN (Manual ทั้งหมด)"}
+                          </button>
+                          <button type="button" className={btnGhost} disabled={!a.config}
+                            title={a.config ? "IP / Interval / Timeout / โหมด / Line-Station" : "โปรแกรมบน PC ยังไม่ส่งค่าตั้งมา — อัปเดตโปรแกรมเป็นรุ่นใหม่"}
+                            onClick={() => setEditing(a)}>⚙ ตั้งค่า</button>
+                        </div>
+                        <div className="space-x-1">
                         <button type="button" className={btnGhost} disabled={busy} onClick={() => rename(a)}>แก้ชื่อ</button>
                         <button type="button" className={btnGhost} disabled={busy} onClick={() => rotateKey(a)}>สร้าง key ใหม่</button>
                         <button type="button" className={btnGhost} disabled={busy || !a.bound} onClick={() => unbind(a)}>ปลดผูกเครื่อง</button>
                         <button type="button" className={btnGhost} disabled={busy} onClick={() => remove(a)}>ลบ</button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -497,6 +572,20 @@ export default function SerialNumberControl({ isDarkMode = false }) {
             </table>
           </div>
         </>
+      )}
+
+      {editing && (
+        <AgentConfigEditor
+          agent={editing}
+          callApi={callApi}
+          isDarkMode={isDarkMode}
+          onClose={() => setEditing(null)}
+          onSaved={(text) => {
+            setEditing(null);
+            setMessage({ type: "ok", text });
+            load();
+          }}
+        />
       )}
     </div>
   );
