@@ -88,6 +88,7 @@ const publicAgent = (a) => ({
   id: a.id,
   name: a.name,
   line: a.line,
+  station: a.station,
   agentType: a.agent_type,
   machineName: a.machine_name,
   bound: !!a.machine_id,
@@ -227,6 +228,9 @@ router.post('/api/equipment/report', authAgent, async (req, res) => {
     version: str(body.agent?.version, 40),
     running: body.agent?.running !== false,
     ip: str(getClientIp(req), 64),
+    // Line / Station ของ PC (ตั้งที่โปรแกรม ครั้งเดียวทั้งเครื่อง) — โปรแกรมรุ่นเก่าไม่ส่ง = ใช้ของอุปกรณ์ตัวแรก
+    line: str(body.agent?.line, 100) ?? devices[0]?.line ?? null,
+    station: str(body.agent?.station, 100) ?? devices[0]?.station ?? null,
   };
 
   const client = await pool.connect().catch(() => null);
@@ -291,11 +295,12 @@ router.post('/api/equipment/report', authAgent, async (req, res) => {
       changed = true;
     }
 
-    const agentDiff = info.agent_type !== a.agent_type || info.version !== a.version || info.running !== a.running || info.ip !== a.ip;
+    const agentDiff = info.agent_type !== a.agent_type || info.version !== a.version || info.running !== a.running || info.ip !== a.ip ||
+      info.line !== (a.line ?? null) || info.station !== (a.station ?? null);
     if (agentDiff || !a.last_seen || now - new Date(a.last_seen) >= SEEN_WRITE_MS) {
       await client.query(
-        `UPDATE ${T}.equipment_agents SET agent_type=$2, version=$3, running=$4, ip=$5, last_seen=$6 WHERE id = $1`,
-        [a.id, info.agent_type, info.version, info.running, info.ip, now]
+        `UPDATE ${T}.equipment_agents SET agent_type=$2, version=$3, running=$4, ip=$5, last_seen=$6, line=$7, station=$8 WHERE id = $1`,
+        [a.id, info.agent_type, info.version, info.running, info.ip, now, info.line, info.station]
       );
       forgetAgent(a.id);
       if (agentDiff || !a.last_seen || now - new Date(a.last_seen) >= ONLINE_MS) changed = true; // เพิ่งกลับมา online
@@ -375,8 +380,8 @@ router.post('/api/equipment/agents', auth, async (req, res) => {
   const apiKey = newApiKey();
   try {
     const { rows } = await pool.query(
-      `INSERT INTO ${T}.equipment_agents (name, line, api_key_enc, created_by) VALUES ($1, $2, $3, $4) RETURNING *`,
-      [name, str(req.body?.line, 100), encryptKey(apiKey), req.user.employee_id]
+      `INSERT INTO ${T}.equipment_agents (name, api_key_enc, created_by) VALUES ($1, $2, $3) RETURNING *`,
+      [name, encryptKey(apiKey), req.user.employee_id]
     );
     io.emit('equipment_changed', { agentId: rows[0].id });
     res.json({ success: true, agent: publicAgent(rows[0]), apiKey });
@@ -390,8 +395,8 @@ router.put('/api/equipment/agents/:id', auth, wrap(async (req, res) => {
   const name = str(req.body?.name, 100);
   if (!name) return fail(res, 400, 'ต้องตั้งชื่อ PC');
   const { rows } = await pool.query(
-    `UPDATE ${T}.equipment_agents SET name = $2, line = $3 WHERE id = $1 RETURNING *`,
-    [asInt(req.params.id), name, str(req.body?.line, 100)]
+    `UPDATE ${T}.equipment_agents SET name = $2 WHERE id = $1 RETURNING *`,
+    [asInt(req.params.id), name]
   );
   if (!rows[0]) return fail(res, 404, 'ไม่พบ PC นี้');
   forgetAgent(rows[0].id);

@@ -265,7 +265,7 @@ git push
   API `src/api/routes/equipment.js` ใน service **chroma 5006** (prefix `/api/equipment` ใน `services.json`) · ตาราง `automation_lines.equipment_agents / equipment_devices / equipment_history` (สร้างใน `initDatabase()` ของ data)
   - **ออกแบบกลาง**: "agent" = โปรแกรมบน PC ที่อ่าน SN · อุปกรณ์แยกด้วย `device_type` (ตอนนี้ `psu`) ข้อมูลเฉพาะชนิดใส่ `extra` (JSONB)
     ชนิดใหม่: โปรแกรมส่ง `type` ใหม่ได้เลย (server ไม่ต้องแก้) + เพิ่มชื่อแสดงใน `DEVICE_TYPES` ของ `SerialNumberControl.jsx` บรรทัดเดียว
-  - **1 PC = 1 Agent ID + API key** (ลงทะเบียนที่แท็บ "PC / ลงทะเบียน", key แสดงครั้งเดียว, เก็บ AES-GCM ด้วย `encryptKey` ของ `lib/chromaStation.js`)
+  - **1 PC = 1 Agent ID + API key** (ลงทะเบียนที่แท็บ "PC / ลงทะเบียน" ตั้งแค่ชื่อ PC, key แสดงครั้งเดียว, เก็บ AES-GCM ด้วย `encryptKey` ของ `lib/chromaStation.js`)
     agent ส่ง `X-Agent-Id` + `X-Api-Key` + `X-Machine-Id` (Windows MachineGuid) — ส่งครั้งแรก = **ผูก key กับคอมเครื่องนั้น** เครื่องอื่นใช้ key เดียวกัน = 401 (หน้าเว็บกด "ปลดผูกเครื่อง" ก่อนย้ายคอม)
     key ที่ถอดแล้วจำในหน่วยความจำ 5 นาที (ล้างทันทีตอนสร้าง key ใหม่ / ปลดผูก / ลบ) · last_seen ที่ไม่มีอะไรเปลี่ยน เขียน DB ไม่เกินทุก 30 วิ
   - agent API: `GET /api/equipment/server-cert/signed?nonce=` (pin cert ด้วย HMAC แบบเดียวกับคอมเทส Chroma, prefix `equipment-server-cert|<id>|<nonce>|<sha256>`),
@@ -273,7 +273,9 @@ git push
     = รายการทั้งหมดของ PC (slot ที่หายไป = ลบ + history `removed`) · sn ว่าง (offline) = คง SN เดิม · history: `first_seen` / `sn_changed` / `moved` / `removed` · socket `equipment_changed`
   - หน้าเว็บ API (JWT admin, me): `GET /api/equipment?type=`, `GET /api/equipment/history?type=&sn=&line=&from=&to=`, `POST /api/equipment/agents` (+ `PUT /:id`, `POST /:id/rotate-key`, `POST /:id/unbind`, `DELETE /:id`)
   - โปรแกรม PC ตัวแรก: **PowerSupplySnMonitor** (`D:\Ninebansuan\JETEK MC_Control\PowerSupplySnMonitor`, WinForms .NET 8 — ไม่อยู่ใน repo นี้)
-    อ่าน SN ของ Power Supply ทาง SCPI (`*IDN?` + คำสั่งสำรอง) 1-20 เครื่อง, เลือก Line / Station ต่อเครื่องจาก MES, ส่งทุก 10 วิ + ทันทีที่เปลี่ยน
+    อ่าน SN ของ Power Supply ทาง SCPI (`*IDN?` + คำสั่งสำรอง) 1-20 เครื่อง (ต่อเครื่องตั้งแค่ชื่อ + IP), **Line / Station เลือกครั้งเดียวต่อ PC** ที่แถบ Settings (dropdown จาก MES)
+    ส่ง `agent.line` / `agent.station` → `equipment_agents.line / station` + ใส่ให้อุปกรณ์ทุกตัวของ PC · ส่งทุก 10 วิ + ทันทีที่เปลี่ยน
+    IP ของ PC (DHCP) เปลี่ยนได้ — server จำ PC จาก Agent ID + API key + MachineGuid, IP แค่แสดง (อัปเดตทุก report)
     ปุ่ม "Server..." ใส่ URL (`https://10.204.206.1:5173`) / Agent ID / API key (เก็บ DPAPI LocalMachine) · ส่งไม่ได้ไม่กระทบการอ่าน SN
 - **WMS** (ข้อมูล WO): `src/api/lib/wmsClient.js` login ที่ `WMS_AUTH_BASE` (default `http://10.204.212.28:15000/auth/login`)
   ด้วย `WMS_API_USER` / `WMS_API_PASSWORD` ใน `.env` แล้วเรียก `WMS_API_BASE` (default `http://10.204.212.28:5207`) เช่น `/workorder/<WO>/detail`

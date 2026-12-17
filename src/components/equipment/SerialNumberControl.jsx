@@ -157,7 +157,7 @@ export default function SerialNumberControl({ isDarkMode = false }) {
   }, [tab, loadHistory]);
 
   // ---------- PC / ลงทะเบียน ----------
-  const [regForm, setRegForm] = useState({ name: "", line: "" });
+  const [regForm, setRegForm] = useState({ name: "" });
   const [busy, setBusy] = useState(false);
   const [newKey, setNewKey] = useState(null); // { agent, apiKey }
   const deviceCount = useMemo(() => {
@@ -186,7 +186,7 @@ export default function SerialNumberControl({ isDarkMode = false }) {
     const r = await run(() => callApi("/equipment/agents", { method: "POST", body: JSON.stringify(regForm) }));
     if (r) {
       setNewKey({ agent: r.agent, apiKey: r.apiKey });
-      setRegForm({ name: "", line: "" });
+      setRegForm({ name: "" });
     }
   };
   const rotateKey = async (a) => {
@@ -201,9 +201,7 @@ export default function SerialNumberControl({ isDarkMode = false }) {
   const rename = (a) => {
     const name = window.prompt("ชื่อ PC", a.name);
     if (name === null || !name.trim()) return;
-    const line = window.prompt("Line หลักของ PC (เว้นว่างได้)", a.line || "");
-    if (line === null) return;
-    run(() => callApi(`/equipment/agents/${a.id}`, { method: "PUT", body: JSON.stringify({ name, line }) }), "บันทึกแล้ว");
+    run(() => callApi(`/equipment/agents/${a.id}`, { method: "PUT", body: JSON.stringify({ name }) }), "บันทึกแล้ว");
   };
   const remove = (a) => {
     if (!window.confirm(`ลบ "${a.name}"?\nอุปกรณ์ของ PC นี้จะหายจากตาราง (ประวัติยังอยู่) และ key ใช้ไม่ได้อีก`)) return;
@@ -449,10 +447,7 @@ export default function SerialNumberControl({ isDarkMode = false }) {
               <span className={label}>ชื่อ PC</span>
               <input className={input} value={regForm.name} onChange={(e) => setRegForm({ ...regForm, name: e.target.value })} placeholder="เช่น PSU Line A" maxLength={100} />
             </div>
-            <div>
-              <span className={label}>Line หลัก (เว้นว่างได้)</span>
-              <input className={input} value={regForm.line} onChange={(e) => setRegForm({ ...regForm, line: e.target.value })} maxLength={100} />
-            </div>
+            <div className={`text-[11px] ${textSub} pb-2`}>Line / Station เลือกที่โปรแกรมบน PC (หน้า Settings) — IP ของ PC เปลี่ยนได้ ระบบดูจาก Agent ID + API key</div>
             <button type="submit" className={btnPrimary} disabled={busy || !regForm.name.trim()}>ลงทะเบียน + สร้าง API key</button>
           </form>
 
@@ -462,7 +457,7 @@ export default function SerialNumberControl({ isDarkMode = false }) {
                 <tr>
                   <th className={th}>Agent ID</th>
                   <th className={th}>ชื่อ PC</th>
-                  <th className={th}>Line หลัก</th>
+                  <th className={th}>Line / Station (ตั้งที่ PC)</th>
                   <th className={th}>ผูกกับเครื่อง</th>
                   <th className={th}>IP / โปรแกรม</th>
                   <th className={th}>อุปกรณ์</th>
@@ -478,7 +473,7 @@ export default function SerialNumberControl({ isDarkMode = false }) {
                     <tr key={a.id} className={`border-t ${rowBorder}`}>
                       <td className={`${td} font-mono font-bold`}>{a.id}</td>
                       <td className={`${td} font-bold`}>{a.name}</td>
-                      <td className={td}>{a.line || "-"}</td>
+                      <td className={td}>{a.line || a.station ? `${a.line || "-"} / ${a.station || "-"}` : "-"}</td>
                       <td className={td}>{a.bound ? a.machineName || "(ผูกแล้ว)" : <span className={textSub}>ยังไม่ผูก (รอส่งครั้งแรก)</span>}</td>
                       <td className={td}>
                         <span className="font-mono">{a.ip || "-"}</span>

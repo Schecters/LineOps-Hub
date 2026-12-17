@@ -210,6 +210,8 @@ export const ensureEquipmentTables = async () => {
       );
       CREATE INDEX IF NOT EXISTS idx_equipment_history_at ON automation_lines.equipment_history (at DESC);
       CREATE INDEX IF NOT EXISTS idx_equipment_history_sn ON automation_lines.equipment_history (new_sn);
+      -- Line / Station ของ PC (ตั้งที่โปรแกรม) — ส่งมาทุก report
+      ALTER TABLE automation_lines.equipment_agents ADD COLUMN IF NOT EXISTS station VARCHAR(100);
     `);
 };
 
