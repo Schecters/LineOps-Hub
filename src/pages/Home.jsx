@@ -26,6 +26,7 @@ const DefectHistoryContent = lazy(() => import("../components/defects/DefectHist
 const MesOutputContent = lazy(() => import("../components/mes/MesOutputContent"));
 const MesTerminalsContent = lazy(() => import("../components/mes/MesTerminalsContent"));
 const ChromaPage = lazy(() => import("../components/chroma/ChromaPage"));
+const SerialNumberControl = lazy(() => import("../components/equipment/SerialNumberControl"));
 
 // 🟢 Common
 import NotificationBell from "../components/common/NotificationBell";
@@ -196,6 +197,18 @@ export default function Home({ isDarkMode, setIsDarkMode }) {
         icon: (
           <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
+          </svg>
+        ),
+      },
+      {
+        id: "sn_control",
+        label: "Serial Number Control",
+        category: "Engineering Tasks",
+        // อุปกรณ์ (SN) อยู่ Line / Station ไหน — PC ส่งมา (PowerSupplySnMonitor ฯลฯ) / API ตรวจ admin, me อีกชั้น
+        roles: ["admin", "me"],
+        icon: (
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M7 7h.01M7 3h5a1.99 1.99 0 011.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" />
           </svg>
         ),
       },
@@ -464,6 +477,8 @@ export default function Home({ isDarkMode, setIsDarkMode }) {
         return <StepCustom isDarkMode={isDarkMode} />;
       case "chroma_tester":
         return <ChromaPage isDarkMode={isDarkMode} embedded />;
+      case "sn_control":
+        return <SerialNumberControl isDarkMode={isDarkMode} />;
       case "operator":
         return (
           <OperatorContent

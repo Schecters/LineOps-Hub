@@ -93,6 +93,7 @@ git push
 | `defects/` | DefectCodeContent (อาการงานเสีย), DefectHistoryContent (ประวัติงานเสีย) | `defects.js` |
 | `common/` | NotificationBell, DarkModeToggle | `notifications.js` |
 | `chroma/` | ChromaPage (แท็บ "Test Config" ใน Home + หน้าเต็ม `/chroma`), ChromaSteps, ChromaTest, ChromaPlcOee, ChromaHistory, WaveChart, ThermistorPanel | `chroma.js` + `lib/chromaStation.js`, `lib/chromaProxyRules.js` |
+| `equipment/` | SerialNumberControl (แท็บ "Serial Number Control" ใน Home) | `equipment.js` (service chroma 5006) |
 
 หน้าหลัก (`src/pages/Home.jsx`) เป็นตัวโหลดหน้าเหล่านี้ / `src/pages/Login.jsx` ใช้ `auth.js`
 
@@ -109,7 +110,7 @@ git push
   | 5003 | graph | `excelGraph`, `excelConfigs` (Microsoft Graph token อยู่ที่นี่ตัวเดียว) | ภายในเครื่อง |
   | 5004 | mes | `mes` | ภายในเครื่อง |
   | 5005 | work | `tasks`, `pmChecklist`, `notifications` + `jobs/pdCallMeEscalation.js` | ภายในเครื่อง |
-  | 5006 | chroma | `chroma` (Chroma Tester: proxy ไปคอมเทส + รับ log / ผลเทส / OEE) | ภายในเครื่อง |
+  | 5006 | chroma | `chroma` (Chroma Tester: proxy ไปคอมเทส + รับ log / ผลเทส / OEE), `equipment` (อุปกรณ์ที่มี SN) | ภายในเครื่อง |
 
   - service ภายในเครื่อง bind `127.0.0.1` เข้าได้ผ่านหน้าเว็บ 5173 หรือผ่าน 5000 เท่านั้น
   - port 5000 **ส่งต่อ** path ของ service อื่นให้ (`forwardToOtherServices`) โปรแกรมเก่าที่เรียก `:5000/api/...` ตรงจึงยังใช้ได้ / ปลายทางปิด = 503
@@ -257,6 +258,20 @@ git push
     IWT แยก Pulse เป็น Judge / Dummy + คำอธิบาย Flutter / ค่า Sample Flutter (`CORR:FLUT`) · ประวัติ kind `step_insert`, `step_mode`
   - ทดสอบโดยไม่มีคอมเทสจริง: `node tools/chroma-mock/mock-station.mjs --port 8443 --key <API key> --server https://localhost:5173 --station <id>`
     (cert ของ mock สร้างเองที่ `tools/chroma-mock/.cert/` — gitignore แล้ว, `--fail 2` = FAIL ที่ step 2, `--auto-every 10` = จำลอง PLC สั่ง Start ในโหมด Auto)
+- **Serial Number Control** (แท็บ `sn_control` ใน Home, **admin, me**, `src/components/equipment/SerialNumberControl.jsx`) — อุปกรณ์ (SN) อยู่ Line / Station ไหน
+  API `src/api/routes/equipment.js` ใน service **chroma 5006** (prefix `/api/equipment` ใน `services.json`) · ตาราง `automation_lines.equipment_agents / equipment_devices / equipment_history` (สร้างใน `initDatabase()` ของ data)
+  - **ออกแบบกลาง**: "agent" = โปรแกรมบน PC ที่อ่าน SN · อุปกรณ์แยกด้วย `device_type` (ตอนนี้ `psu`) ข้อมูลเฉพาะชนิดใส่ `extra` (JSONB)
+    ชนิดใหม่: โปรแกรมส่ง `type` ใหม่ได้เลย (server ไม่ต้องแก้) + เพิ่มชื่อแสดงใน `DEVICE_TYPES` ของ `SerialNumberControl.jsx` บรรทัดเดียว
+  - **1 PC = 1 Agent ID + API key** (ลงทะเบียนที่แท็บ "PC / ลงทะเบียน", key แสดงครั้งเดียว, เก็บ AES-GCM ด้วย `encryptKey` ของ `lib/chromaStation.js`)
+    agent ส่ง `X-Agent-Id` + `X-Api-Key` + `X-Machine-Id` (Windows MachineGuid) — ส่งครั้งแรก = **ผูก key กับคอมเครื่องนั้น** เครื่องอื่นใช้ key เดียวกัน = 401 (หน้าเว็บกด "ปลดผูกเครื่อง" ก่อนย้ายคอม)
+    key ที่ถอดแล้วจำในหน่วยความจำ 5 นาที (ล้างทันทีตอนสร้าง key ใหม่ / ปลดผูก / ลบ) · last_seen ที่ไม่มีอะไรเปลี่ยน เขียน DB ไม่เกินทุก 30 วิ
+  - agent API: `GET /api/equipment/server-cert/signed?nonce=` (pin cert ด้วย HMAC แบบเดียวกับคอมเทส Chroma, prefix `equipment-server-cert|<id>|<nonce>|<sha256>`),
+    `GET /api/equipment/lineinfo` (Line / Station จาก MES, cache 5 นาที), `POST /api/equipment/report` `{ agent: { type, version, running }, devices: [{ slot, type, name, address, line, station, sn, model, status, lastRead, extra }] }`
+    = รายการทั้งหมดของ PC (slot ที่หายไป = ลบ + history `removed`) · sn ว่าง (offline) = คง SN เดิม · history: `first_seen` / `sn_changed` / `moved` / `removed` · socket `equipment_changed`
+  - หน้าเว็บ API (JWT admin, me): `GET /api/equipment?type=`, `GET /api/equipment/history?type=&sn=&line=&from=&to=`, `POST /api/equipment/agents` (+ `PUT /:id`, `POST /:id/rotate-key`, `POST /:id/unbind`, `DELETE /:id`)
+  - โปรแกรม PC ตัวแรก: **PowerSupplySnMonitor** (`D:\Ninebansuan\JETEK MC_Control\PowerSupplySnMonitor`, WinForms .NET 8 — ไม่อยู่ใน repo นี้)
+    อ่าน SN ของ Power Supply ทาง SCPI (`*IDN?` + คำสั่งสำรอง) 1-20 เครื่อง, เลือก Line / Station ต่อเครื่องจาก MES, ส่งทุก 10 วิ + ทันทีที่เปลี่ยน
+    ปุ่ม "Server..." ใส่ URL (`https://10.204.206.1:5173`) / Agent ID / API key (เก็บ DPAPI LocalMachine) · ส่งไม่ได้ไม่กระทบการอ่าน SN
 - **WMS** (ข้อมูล WO): `src/api/lib/wmsClient.js` login ที่ `WMS_AUTH_BASE` (default `http://10.204.212.28:15000/auth/login`)
   ด้วย `WMS_API_USER` / `WMS_API_PASSWORD` ใน `.env` แล้วเรียก `WMS_API_BASE` (default `http://10.204.212.28:5207`) เช่น `/workorder/<WO>/detail`
   - token จำในหน่วยความจำ ใกล้หมด (< 2 นาที) หรือได้ 401 → login ใหม่อัตโนมัติ (`wmsGet`) / ไม่ตั้งบัญชี = ตอบ 503

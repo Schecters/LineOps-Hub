@@ -370,6 +370,65 @@ export const initDatabase = async () => {
       ALTER TABLE automation_lines.chroma_stations ADD COLUMN IF NOT EXISTS kind VARCHAR(20) NOT NULL DEFAULT 'chroma';
     `);
 
+    // 🏷️ อุปกรณ์ที่มี SN (หน้า Serial Number Control, service chroma 5006 — routes/equipment.js)
+    //  agent = โปรแกรมบน PC ที่อ่าน SN (เช่น PowerSupplySnMonitor) 1 PC = 1 แถว = 1 API key (ผูกกับเครื่องด้วย machine_id)
+    //  devices = อุปกรณ์ที่ agent ดูแล 1 slot = 1 อุปกรณ์ / device_type แยกชนิด (psu, ...) ชนิดใหม่ไม่ต้องแก้ตาราง (ข้อมูลเฉพาะชนิดอยู่ใน extra)
+    //  history = SN เปลี่ยน / ย้าย Line-Station / เพิ่ม / เอาออก (ไม่ผูก FK — ลบ PC แล้วประวัติยังอยู่)
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS automation_lines.equipment_agents (
+        id SERIAL PRIMARY KEY,
+        name VARCHAR(100) NOT NULL,
+        line VARCHAR(100),
+        agent_type VARCHAR(40),
+        api_key_enc TEXT NOT NULL,
+        machine_id VARCHAR(100),
+        machine_name VARCHAR(100),
+        version VARCHAR(40),
+        ip VARCHAR(64),
+        running BOOLEAN NOT NULL DEFAULT FALSE,
+        last_seen TIMESTAMPTZ,
+        created_by VARCHAR(30),
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS automation_lines.equipment_devices (
+        agent_id INT NOT NULL REFERENCES automation_lines.equipment_agents(id) ON DELETE CASCADE,
+        slot INT NOT NULL,
+        device_type VARCHAR(40) NOT NULL,
+        name VARCHAR(100),
+        address VARCHAR(100),
+        line VARCHAR(100),
+        station VARCHAR(100),
+        sn VARCHAR(200),
+        model VARCHAR(200),
+        status VARCHAR(30),
+        extra JSONB,
+        last_read TIMESTAMPTZ,
+        last_seen TIMESTAMPTZ,
+        updated_at TIMESTAMPTZ DEFAULT NOW(),
+        PRIMARY KEY (agent_id, slot)
+      );
+      CREATE INDEX IF NOT EXISTS idx_equipment_devices_sn ON automation_lines.equipment_devices (sn);
+      CREATE TABLE IF NOT EXISTS automation_lines.equipment_history (
+        id BIGSERIAL PRIMARY KEY,
+        at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        agent_id INT,
+        agent_name VARCHAR(100),
+        slot INT,
+        device_type VARCHAR(40),
+        name VARCHAR(100),
+        address VARCHAR(100),
+        event VARCHAR(20) NOT NULL,
+        old_sn VARCHAR(200),
+        new_sn VARCHAR(200),
+        old_line VARCHAR(100),
+        new_line VARCHAR(100),
+        old_station VARCHAR(100),
+        new_station VARCHAR(100)
+      );
+      CREATE INDEX IF NOT EXISTS idx_equipment_history_at ON automation_lines.equipment_history (at DESC);
+      CREATE INDEX IF NOT EXISTS idx_equipment_history_sn ON automation_lines.equipment_history (new_sn);
+    `);
+
     await pool.query(`
       ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS email VARCHAR(255) DEFAULT NULL;
       ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS shift VARCHAR(10) DEFAULT NULL;
