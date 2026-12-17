@@ -166,8 +166,10 @@ function runBuild(u, outDir) {
   });
 }
 
-function startPreview(u) {
-  const proc = fork(viteBin, ['preview', '--host', '0.0.0.0', '--port', String(u.def.port), '--strictPort'], {
+function startPreview(u, outDir) {
+  const args = ['preview', '--host', '0.0.0.0', '--port', String(u.def.port), '--strictPort'];
+  if (outDir) args.push('--outDir', outDir);
+  const proc = fork(viteBin, args, {
     cwd: projectRoot,
     silent: true,
   });
@@ -180,6 +182,8 @@ function startPreview(u) {
 const distDir = () => path.join(projectRoot, 'dist');
 const distNextDir = () => path.join(projectRoot, 'dist-next');
 const distOldDir = () => path.join(projectRoot, 'dist-old');
+// หน้า MES 5174 ใช้สำเนาของตัวเอง -> Restart หน้าเว็บ 5173 ไม่กระทบ 5174 (อัปเดตเมื่อ Start / Restart แถว 5174)
+const distMesDir = () => path.join(projectRoot, 'dist-mes');
 
 function swapDist() {
   fs.rmSync(distOldDir(), { recursive: true, force: true });
@@ -198,16 +202,22 @@ async function launchWeb(u, opts) {
   }
 }
 
-// ---------- หน้า /MES port 5174 (vite preview อีกตัว จาก dist เดียวกับหน้าเว็บ — build ครั้งเดียวใช้ทั้งคู่) ----------
-async function launchMesWeb(u) {
+// ---------- หน้า /MES port 5174 (vite preview อีกตัว จากสำเนา dist-mes) ----------
+//  refresh = true (กด Start / Restart): ก็อป dist ล่าสุดของหน้าเว็บมาเป็น dist-mes ก่อนเปิด
+//  refresh = false (ดับเองแล้วเปิดใหม่อัตโนมัติ): ใช้ dist-mes เดิม (ไม่มี = ก็อปให้)
+async function launchMesWeb(u, { refresh = false } = {}) {
   if (u.proc || u.launching) return pushStatus(u);
+  const hasMes = fs.existsSync(path.join(distMesDir(), 'index.html'));
+  const needCopy = refresh || !hasMes;
   const web = units.get('web');
-  if (web && web.building) {
+  if (needCopy && web && web.building) {
     // หน้าเว็บกำลัง build -> launchWeb เปิดให้เองเมื่อเสร็จ (resumeMesWeb)
+    u.pendingRefresh = true;
     log(u.def.id, 'รอหน้าเว็บ build เสร็จก่อน แล้วจะเปิดให้เอง');
     return setStatus(u, 'starting');
   }
-  if (!fs.existsSync(viteBin) || !fs.existsSync(path.join(distDir(), 'index.html'))) {
+  const hasDist = fs.existsSync(path.join(distDir(), 'index.html'));
+  if (!fs.existsSync(viteBin) || (!hasDist && !hasMes)) {
     log(u.def.id, '[Error] ยังไม่มีหน้าเว็บที่ build ไว้ — กด Start "หน้าเว็บ (Vite)" ก่อน', 'error');
     u.wantRunning = false;
     return setStatus(u, 'failed');
@@ -216,18 +226,34 @@ async function launchMesWeb(u) {
   setStatus(u, 'starting');
   try {
     await freePort(u.def.port);
+    if (needCopy && hasDist) {
+      try {
+        fs.rmSync(distMesDir(), { recursive: true, force: true });
+        fs.cpSync(distDir(), distMesDir(), { recursive: true });
+        log(u.def.id, 'อัปเดตหน้า MES เป็นรุ่นล่าสุดที่ build ไว้แล้ว');
+      } catch (err) {
+        log(u.def.id, `[Error] ก็อปหน้าเว็บไม่ได้: ${err.message}`, 'error');
+        if (!fs.existsSync(path.join(distMesDir(), 'index.html'))) {
+          u.wantRunning = false;
+          return setStatus(u, 'failed');
+        }
+      }
+    }
   } finally {
     u.launching = false;
   }
   if (!u.wantRunning) return setStatus(u, 'stopped');
   if (u.proc) return pushStatus(u);
-  startPreview(u);
+  startPreview(u, distMesDir());
   log(u.def.id, `🚀 หน้า MES พร้อม: https://${getLocalIP()}:${u.def.port}/MES`);
 }
 
 function resumeMesWeb() {
   const m = units.get('mesweb');
-  if (m && m.wantRunning && !m.proc) launchMesWeb(m);
+  if (m && m.wantRunning && !m.proc && m.pendingRefresh) {
+    m.pendingRefresh = false;
+    launchMesWeb(m, { refresh: true });
+  }
 }
 
 async function launchWebInner(u, { rebuild = true } = {}) {
@@ -259,12 +285,10 @@ async function launchWebInner(u, { rebuild = true } = {}) {
       }
       log('web', 'ใช้หน้าเว็บที่ build ไว้ครั้งก่อนแทน');
     } else {
-      // หยุด preview เดิม (5173 + หน้า MES 5174 ที่ใช้ dist เดียวกัน) -> สลับโฟลเดอร์ -> เปิดใหม่ (ดับแค่ช่วงนี้)
-      const mesWeb = units.get('mesweb');
-      const olds = [u, mesWeb].filter((x) => x && x.proc).map((x) => {
+      // หยุด preview เดิม (5173 เท่านั้น — 5174 ใช้ dist-mes ของตัวเอง) -> สลับโฟลเดอร์ -> เปิดใหม่ (ดับแค่ช่วงนี้)
+      const olds = [u].filter((x) => x.proc).map((x) => {
         const old = x.proc;
         x.proc = null; // handleExit ไม่นับเป็นดับเอง
-        if (x !== u) setStatus(x, 'starting');
         return old;
       });
       await Promise.all(olds.map((old) => new Promise((resolve) => {
@@ -290,7 +314,7 @@ async function launchWebInner(u, { rebuild = true } = {}) {
 
 // ---------- คำสั่งรวม ----------
 function launch(u, opts) {
-  if (u.def.id === 'mesweb') return launchMesWeb(u);
+  if (u.def.id === 'mesweb') return launchMesWeb(u, { refresh: Boolean(opts && opts.rebuild) });
   return u.def.id === 'web' ? launchWeb(u, { rebuild: false, ...opts }) : launchService(u);
 }
 

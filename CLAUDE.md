@@ -49,6 +49,7 @@ git pull
 - แก้หน้าเว็บ (`src/components/**`, `src/pages/**` ฯลฯ) → กด **Restart ที่ "หน้าเว็บ (Vite)"** ใน launcher
   (build ใหม่ขณะเว็บเดิมยังเปิดอยู่ แล้วสลับ — ดับแค่ ~2 วินาที / build ไม่ผ่าน = เว็บเดิมใช้ต่อ) แล้วผู้ใช้กดรีเฟรชหน้าเว็บ
   ถ้าไม่ใช้ launcher: `npm run start:web`
+  แก้หน้า /MES (`src/components/mes/**`) → Restart "หน้าเว็บ (Vite)" ให้เสร็จก่อน แล้ว Restart "หน้า MES /MES (5174)" (5174 ไม่อัปเดตตาม 5173 เอง)
 - แก้ `services.json` (port / path) → Stop ทั้งหมด แล้วปิดเปิด launcher ใหม่ (ไม่ต้อง build .exe ใหม่)
 - มี package ใหม่ใน `package.json` → `npm install` ก่อน restart
 
@@ -135,7 +136,9 @@ git push
   - ผู้อนุมัติ: ตำแหน่ง Line (owner/leader/supervisor จาก `line_owners`) หรือ role (me/ie/q/pd/admin), Admin อนุมัติแทนได้ทุกขั้น
 - MES Update: เปิดที่ `https://10.204.206.1:5174/MES` (ไม่มีเมนูใน dashboard) หน้า login `src/pages/MesLogin.jsx`,
   - **port 5174** = `vite preview` ตัวที่ 2 จาก `dist` เดียวกับ 5173 (`mesWeb` ใน `services.json`, launcher แถว "หน้า MES /MES (5174)")
-    Restart "หน้าเว็บ (Vite)" = build ครั้งเดียว แล้วสลับทั้ง 5173 + 5174 / API ผ่าน proxy ชุดเดียวกัน
+    5174 ใช้สำเนา `dist-mes` ของตัวเอง → Restart "หน้าเว็บ (Vite)" = build + สลับเฉพาะ 5173 (5174 ไม่ดับ)
+    อัปเดต 5174 เป็นรุ่นล่าสุด = กด Restart แถว "หน้า MES /MES (5174)" (ก็อป `dist` → `dist-mes`, ไม่ build ใหม่ / ดับเองแล้วเปิดใหม่ = ใช้ `dist-mes` เดิม)
+    แก้หน้า /MES = Restart หน้าเว็บ (Vite) ก่อน แล้วค่อย Restart 5174 · Start ทั้งหมด = build แล้วก็อปให้เอง / API ผ่าน proxy ชุดเดียวกัน
   - **TEMP ย้าย 5173 → 5174** (`src/components/mes/update/migratePort.js`, ถอดได้ภายหลัง: ลบไฟล์ + import ใน `src/main.jsx` + `useMoveToMesPort` ใน `MesUpdate.jsx`):
     เปิด 5173/MES → ย้ายไป 5174 เองตอนว่าง พร้อม localStorage `deviceId` / `isDarkMode` / `mes*` ทาง `#mesmigrate=` (ไม่รวม token dashboard)
     5174 รับค่าเฉพาะเมื่อยังไม่มีค่า `mes*` · ย้ายเมื่อ 5174 เข้าถึงได้ + (ถ้าใช้ Bridge) Bridge `/health` มี `:5174` ใน `origins` (Bridge 1.5.0)
