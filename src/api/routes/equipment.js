@@ -1,6 +1,6 @@
 import express from 'express';
 import crypto from 'crypto';
-import { pool } from '../lib/db.js';
+import { pool, ensureEquipmentTables } from '../lib/db.js';
 import { authenticateToken, requireRoles } from '../middleware/auth.js';
 import { io } from '../lib/realtime.js';
 import { getClientIp } from '../lib/clientIp.js';
@@ -18,6 +18,22 @@ import { MES_QUERY_EMP_NO } from '../lib/config.js';
 // ==========================================
 
 const router = express.Router();
+
+// สร้างตารางเองตอนใช้งานครั้งแรก (ไม่ต้องรอ Restart service data) — สำเร็จแล้วจำไว้ / พังแล้วลองใหม่รอบหน้า
+let tablesReady = null;
+router.use('/api/equipment', (req, res, next) => {
+  if (!tablesReady) {
+    tablesReady = ensureEquipmentTables().catch((err) => {
+      tablesReady = null;
+      throw err;
+    });
+  }
+  tablesReady.then(() => next(), (err) => {
+    console.error('equipment tables:', err.message);
+    res.status(503).json({ error: 'เตรียมตารางอุปกรณ์ใน Database ไม่สำเร็จ', detail: err.message });
+  });
+});
+
 const auth = [authenticateToken, requireRoles('admin', 'me')];
 const T = 'automation_lines';
 const ONLINE_MS = 60 * 1000; // agent ส่งทุก 10 วิ → เงียบเกิน 60 วิ = offline
