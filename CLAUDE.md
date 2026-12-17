@@ -135,7 +135,7 @@ git push
   - หน้า `DailyCheckList.jsx` (กรอก/ประวัติ/อนุมัติ) และ `PmChecklistBuilder.jsx` (สร้างแม่แบบ: admin, me)
   - ผู้อนุมัติ: ตำแหน่ง Line (owner/leader/supervisor จาก `line_owners`) หรือ role (me/ie/q/pd/admin), Admin อนุมัติแทนได้ทุกขั้น
 - MES Update: เปิดที่ `https://10.204.206.1:5174/MES` (ไม่มีเมนูใน dashboard) หน้า login `src/pages/MesLogin.jsx`,
-  - **port 5174** = `vite preview` ตัวที่ 2 จาก `dist` เดียวกับ 5173 (`mesWeb` ใน `services.json`, launcher แถว "หน้า MES /MES (5174)")
+  - **port 5174** = `vite preview` ตัวที่ 2 จากสำเนา `dist-mes` (build เดียวกับ 5173, `mesWeb` ใน `services.json`, launcher แถว "หน้า MES /MES (5174)")
     5174 ใช้สำเนา `dist-mes` ของตัวเอง → Restart "หน้าเว็บ (Vite)" = build + สลับเฉพาะ 5173 (5174 ไม่ดับ)
     อัปเดต 5174 เป็นรุ่นล่าสุด = กด Restart แถว "หน้า MES /MES (5174)" (ก็อป `dist` → `dist-mes`, ไม่ build ใหม่ / ดับเองแล้วเปิดใหม่ = ใช้ `dist-mes` เดิม)
     แก้หน้า /MES = Restart หน้าเว็บ (Vite) ก่อน แล้วค่อย Restart 5174 · Start ทั้งหมด = build แล้วก็อปให้เอง / API ผ่าน proxy ชุดเดียวกัน
